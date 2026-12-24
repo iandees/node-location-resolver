@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OSM node location resolver</title>
+<style>
+  :root { --ground:#eef3f3; --sheet:#fff; --ink:#132f37; --soft:#4d6970; --grid:#a9c6cb; --flag:#b4155c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--ground); color:var(--ink); font:17px/1.55 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif; }
+  main { max-width:52rem; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
+  h1 { font-size:clamp(1.9rem, 5vw, 2.9rem); line-height:1.1; font-weight:600; letter-spacing:-.015em; margin:0 0 .75rem; }
+  h2 { font-size:1.35rem; font-weight:600; margin:3rem 0 .5rem; }
+  h3 { font-size:1rem; margin:1.75rem 0 .25rem; font-family:ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  p { max-width:68ch; margin:.5rem 0 1rem; }
+  a { color:var(--flag); }
+  code, pre, textarea, td { font-family:ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size:.86em; }
+  pre { background:var(--sheet); border-left:3px solid var(--grid); padding:.9rem 1rem; overflow-x:auto; line-height:1.5; }
+  #freshness { color:var(--soft); }
+  svg { display:block; width:100%; height:auto; background:var(--sheet); border:1px solid var(--grid); }
+  svg line { stroke:var(--grid); stroke-width:.4; }
+  svg line.zero { stroke-width:1.1; }
+  svg text { fill:var(--soft); font:7px ui-monospace, Menlo, monospace; }
+  svg circle { fill:var(--flag); stroke:#fff; stroke-width:.8; }
+  label { display:block; margin:1rem 0 .35rem; font-weight:600; }
+  textarea { width:100%; min-height:4.5rem; padding:.7rem; background:var(--sheet); color:var(--ink); border:1px solid var(--soft); border-radius:3px; resize:vertical; }
+  button { margin-top:.6rem; padding:.6rem 1.3rem; font:inherit; font-weight:600; color:#fff; background:var(--ink); border:0; border-radius:3px; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:progress; }
+  :focus-visible { outline:3px solid var(--flag); outline-offset:2px; }
+  #message { min-height:1.5em; margin:.6rem 0; }
+  .scroll { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; background:var(--sheet); }
+  th, td { text-align:left; padding:.4rem .7rem; border-bottom:1px solid var(--ground); white-space:nowrap; }
+  summary { cursor:pointer; margin-top:.75rem; }
+  footer { margin-top:3.5rem; padding-top:1rem; border-top:1px solid var(--grid); color:var(--soft); font-size:.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Where is that OpenStreetMap node?</h1>
+  <p>This service keeps the location of every OpenStreetMap node, updated from the
+  minutely diffs, so your project doesn't need its own copy. Send node ids, get
+  coordinates back.</p>
+  <p id="freshness">Checking how current the data is…</p>
+
+  <svg id="map" viewBox="-202 -98 400 200" role="img" aria-label="Looked-up nodes on a latitude and longitude grid"></svg>
+
+  <form id="form">
+    <label for="ids">Node ids, up to 20</label>
+    <textarea id="ids" spellcheck="false">240109189, 26819236, 1</textarea>
+    <button>Look up</button>
+  </form>
+  <p id="message" role="status"></p>
+  <div class="scroll"><table id="results" hidden>
+    <thead><tr><th>Node</th><th>Longitude</th><th>Latitude</th><th>State</th></tr></thead>
+    <tbody></tbody>
+  </table></div>
+  <details id="raw" hidden><summary>Response</summary><pre></pre></details>
+
+  <h2>API</h2>
+  <p>The API needs a token: send <code>Authorization: Bearer &lt;token&gt;</code>
+  with every <code>/v1</code> request. Ask whoever runs this instance for one. The
+  playground above needs none, and is limited to 20 ids and 30 lookups a minute.</p>
+
+  <h3>POST /v1/lookup</h3>
+  <p>Up to 100,000 ids in one request, spanning at most 5,000 storage pages of
+  65,536 ids each.</p>
+<pre>curl <span class="origin"></span>/v1/lookup \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"ids": [240109189, 999999999999]}'</pre>
+<pre>{"sequence": 7429218, "locations": [[13.3951309, 52.5173885], null], "deleted": []}</pre>
+  <p>Coordinates are longitude then latitude, and <code>null</code> means the node
+  is unknown. A deleted node keeps its last location and is listed in
+  <code>deleted</code>, if it was deleted after this service's first load. The
+  data is at least as new as <code>sequence</code>, a minutely replication
+  sequence number.</p>
+  <p>For speed, send <code>Content-Type: application/octet-stream</code> with
+  little-endian uint64 ids and <code>Accept: application/octet-stream</code>. The
+  response is an int32 longitude and latitude pair (degrees × 10⁷) for each id,
+  followed by one status byte for each: 0 unknown, 1 present, 2 deleted. For
+  large batches, split the ids into about four requests by
+  <code>id / 65536</code> and send them in parallel.</p>
+
+  <h3>GET /v1/diffs/{sequence}</h3>
+  <p>The quickest choice if you process each minutely diff: one binary file with
+  every node changed in that diff, plus every node of a way it created or
+  modified, as of that sequence. Poll until it stops returning 404. Files are
+  kept for seven days. Layout, little-endian:</p>
+<pre>uint32 count
+uint32 unused
+uint64 id        × count
+int32 lon, lat   × count
+uint8 status     × count</pre>
+
+  <h3>GET /v1/status</h3>
+  <p>The last applied sequence, its timestamp, and the lag in seconds.</p>
+
+  <footer>
+    <p><a href="https://github.com/iandees/node-location-resolver">Source code on GitHub</a>,
+    if you want to run your own.</p>
+    <p>Data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>,
+    available under the Open Database License.</p>
+  </footer>
+</main>
+<script>
+  const $ = (selector) => document.querySelector(selector);
+  const SVG = "http://www.w3.org/2000/svg";
+  const add = (name, attributes, text) => {
+    const node = document.createElementNS(SVG, name);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    if (text) node.textContent = text;
+    return $("#map").appendChild(node);
+  };
+  for (let lon = -180; lon <= 180; lon += 30) {
+    add("line", { x1: lon, x2: lon, y1: -90, y2: 90, class: lon ? "" : "zero" });
+    if (lon % 60 === 0) add("text", { x: lon, y: 98, "text-anchor": "middle" }, lon + "°");
+  }
+  for (let lat = -90; lat <= 90; lat += 30) {
+    add("line", { x1: -180, x2: 180, y1: -lat, y2: -lat, class: lat ? "" : "zero" });
+    add("text", { x: -183, y: -lat + 2.5, "text-anchor": "end" }, lat + "°");
+  }
+  for (const element of document.querySelectorAll(".origin")) element.textContent = location.origin;
+
+  fetch("/playground/status").then(async (response) => {
+    const body = await response.json();
+    $("#freshness").textContent = response.ok
+      ? `Data is current to ${new Date(body.timestamp).toLocaleString()} (sequence ${body.sequence}).`
+      : "The data is still being loaded. Lookups will work once that finishes.";
+  }).catch(() => { $("#freshness").textContent = "Couldn't check how current the data is."; });
+
+  $("#form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const ids = $("#ids").value.split(/[^0-9]+/).filter(Boolean).map(Number);
+    const message = $("#message");
+    const button = $("#form button");
+    $("#results").hidden = $("#raw").hidden = true;
+    document.querySelectorAll("#map circle").forEach((c) => c.remove());
+    if (!ids.length || ids.length > 20) { message.textContent = "Enter between 1 and 20 node ids."; return; }
+    button.disabled = true;
+    message.textContent = "Looking up…";
+    try {
+      const started = performance.now();
+      const response = await fetch("/playground/lookup", { method: "POST", body: JSON.stringify({ ids }) });
+      const body = await response.json();
+      if (!response.ok) { message.textContent = `The lookup failed: ${body.error}.`; return; }
+      message.textContent = `${ids.length} ${ids.length === 1 ? "node" : "nodes"} in ${Math.round(performance.now() - started)} ms.`;
+      $("#results tbody").replaceChildren(...ids.map((id, i) => {
+        const at = body.locations[i];
+        const row = document.createElement("tr");
+        const link = document.createElement("a");
+        link.href = "https://www.openstreetmap.org/node/" + id;
+        link.textContent = id;
+        row.insertCell().append(link);
+        row.insertCell().textContent = at ? at[0].toFixed(7) : "";
+        row.insertCell().textContent = at ? at[1].toFixed(7) : "";
+        row.insertCell().textContent = !at ? "unknown" : body.deleted.includes(id) ? "deleted" : "present";
+        if (at) add("circle", { cx: at[0], cy: -at[1], r: 3 });
+        return row;
+      }));
+      $("#raw pre").textContent = JSON.stringify(body);
+      $("#results").hidden = $("#raw").hidden = false;
+    } catch {
+      message.textContent = "Couldn't reach the service. Try again.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
