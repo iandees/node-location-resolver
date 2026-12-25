@@ -1,5 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { decodeBlock, emptyLocations, encodeBlock, joinPage, PAGE_SIZE, splitPage } from "../src/format";
 import { parseDiff } from "../src/osc";
 import { applyChanges, lookup, writeState } from "../src/store";
@@ -142,6 +142,66 @@ describe("API", () => {
     }
     const spread = Array.from({ length: 5001 }, (_, i) => i * PAGE_SIZE + 1);
     expect((await post(JSON.stringify({ ids: spread }))).status).toBe(413);
+  });
+});
+
+describe("ways", () => {
+  const get = (path: string) =>
+    exports.default.fetch(`https://example.com${path}`, { headers: { Authorization: "Bearer test-token" } });
+  const way = `<osm version="0.6">\n <way id="5" version="2">\n  <nd ref="10"/>\n  <nd ref="777"/>\n  <nd ref="10"/>\n  <tag k="name" v="x"/>\n </way>\n</osm>`;
+
+  it("adds locations to the way's nodes", async () => {
+    await writeState(env.NODES, { sequence: 123, timestamp: "2026-12-24T00:00:00Z" });
+    await applyChanges(env.NODES, [{ id: 10, deleted: false, lon: -932_650_000, lat: 449_778_000 }]);
+    const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(way));
+    const response = await get("/v1/ways/5");
+    expect(upstream.mock.calls[0]![0]).toBe("https://api.openstreetmap.org/api/0.6/way/5");
+    const nd = '<nd ref="10" lat="44.9778000" lon="-93.2650000"/>';
+    // The unknown node is left as it was.
+    expect(await response.text()).toBe(way.replaceAll('<nd ref="10"/>', nd));
+    upstream.mockRestore();
+  });
+
+  it("returns GeoJSON, as an area only when the way is one", async () => {
+    await writeState(env.NODES, { sequence: 123, timestamp: "2026-12-24T00:00:00Z" });
+    await applyChanges(env.NODES, [
+      { id: 20, deleted: false, lon: 0, lat: 0 },
+      { id: 21, deleted: false, lon: 0, lat: 10_000_000 },
+      { id: 22, deleted: false, lon: 10_000_000, lat: 10_000_000 },
+    ]);
+    const geojson = async (nodes: number[], tags: Record<string, string>, path = "/v1/ways/6?format=geojson") => {
+      const upstream = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json({ elements: [{ type: "way", id: 6, nodes, tags }] }));
+      const response = await get(path);
+      expect(upstream.mock.calls[0]![0]).toBe("https://api.openstreetmap.org/api/0.6/way/6.json");
+      upstream.mockRestore();
+      expect(response.headers.get("Content-Type")).toBe("application/geo+json");
+      return response.json();
+    };
+
+    // Clockwise in OSM, so reversed for GeoJSON.
+    expect(await geojson([20, 21, 22, 20], { building: "yes" })).toEqual({
+      type: "Feature",
+      id: "way/6",
+      properties: { building: "yes" },
+      geometry: { type: "Polygon", coordinates: [[[0, 0], [1, 1], [0, 1], [0, 0]]] },
+    });
+    expect(await geojson([20, 21, 22, 20], { highway: "primary" })).toMatchObject({ geometry: { type: "LineString" } });
+    expect(await geojson([20, 999999, 22], {})).toMatchObject({
+      geometry: { type: "LineString", coordinates: [[0, 0], [1, 1]] },
+      missingNodes: [999999],
+    });
+    expect((await get("/v1/ways/6?format=kml")).status).toBe(400);
+  });
+
+  it("passes on a deleted or unknown way", async () => {
+    await writeState(env.NODES, { sequence: 123, timestamp: "2026-12-24T00:00:00Z" });
+    for (const [from, to] of [[404, 404], [410, 410], [500, 502]] as const) {
+      const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: from }));
+      expect((await get("/v1/ways/5")).status).toBe(to);
+      upstream.mockRestore();
+    }
   });
 });
 

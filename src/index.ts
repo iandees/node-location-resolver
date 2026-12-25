@@ -5,6 +5,8 @@ import { bundleKey, encodeLocations, type Locations, STATUS_DELETED, STATUS_MISS
 import page from "./page.html";
 import { groupByPage, lookup, lookupPages, readRecentState, readState } from "./store";
 
+import { addLocations, toGeoJson, type Way, wayRefs } from "./way";
+
 export { Updater } from "./updater";
 
 const MAX_IDS = 100_000;
@@ -113,6 +115,33 @@ app.post("/v1/lookup", async (c) => {
     return c.body(encodeLocations(locations), 200, { ...headers, "Content-Type": OCTET_STREAM });
   }
   return c.json(toJson(ids, state.sequence, locations), 200, headers);
+});
+
+app.get("/v1/ways/:id{[0-9]+}", async (c) => {
+  const format = c.req.query("format") ?? (c.req.header("Accept")?.includes("application/geo+json") ? "geojson" : "xml");
+  if (format !== "xml" && format !== "geojson") fail(400, "format must be xml or geojson");
+  const state = await readRecentState(c.env.NODES);
+  if (!state) fail(503, "no data loaded");
+
+  const id = c.req.param("id");
+  const upstream = await fetch(`${c.env.OSM_API_URL}/way/${id}${format === "geojson" ? ".json" : ""}`, {
+    headers: { "User-Agent": "node-location-resolver" },
+  });
+  if (upstream.status === 404) return c.json({ error: "no such way" }, 404);
+  if (upstream.status === 410) return c.json({ error: "way has been deleted" }, 410);
+  if (!upstream.ok) return c.json({ error: `OSM API returned ${upstream.status}` }, 502);
+
+  const headers = { "X-OSM-Sequence": String(state.sequence), "X-OSM-Timestamp": state.timestamp };
+  if (format === "geojson") {
+    const way = (await upstream.json<{ elements: Way[] }>()).elements[0]!;
+    const feature = toGeoJson(way, await lookup(c.env.NODES, way.nodes));
+    return c.body(JSON.stringify(feature), 200, { ...headers, "Content-Type": "application/geo+json" });
+  }
+  const xml = await upstream.text();
+  return c.body(addLocations(xml, await lookup(c.env.NODES, wayRefs(xml))), 200, {
+    ...headers,
+    "Content-Type": "application/xml; charset=utf-8",
+  });
 });
 
 app.get("/v1/diffs/:sequence{[0-9]+}", async (c) => {

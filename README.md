@@ -68,6 +68,20 @@ const coords = new Int32Array(body, 0, ids.length * 2);
 const status = new Uint8Array(body, ids.length * 8);
 ```
 
+### `GET /v1/ways/{id}`
+
+The way as OSM XML, with `lat` and `lon` added to each `nd`. Ways aren't stored
+here: each request fetches the way from the OSM API, so respect its
+[usage policy](https://operations.osmfoundation.org/policies/api/) and don't use
+this in bulk. Nodes the service doesn't know yet are left without coordinates.
+Returns 404 for an unknown way and 410 for a deleted one.
+
+With `?format=geojson` (or `Accept: application/geo+json`) the response is a
+Feature with the way's tags as properties. A closed way is a Polygon unless it
+is tagged `area=no`, or is a `highway` or `barrier` without `area=yes`; otherwise
+it is a LineString. Nodes without a location are left out of the geometry and
+listed in `missingNodes`.
+
 ### `GET /v1/status`
 
 `{"sequence", "timestamp", "lagSeconds"}`.

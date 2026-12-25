@@ -92,6 +92,16 @@ uint64 id        × count
 int32 lon, lat   × count
 uint8 status     × count</pre>
 
+  <h3>GET /v1/ways/{id}</h3>
+  <p>Add <code>?format=geojson</code> for a GeoJSON Feature. By default it is a way as OSM XML, with <code>lat</code> and <code>lon</code> on each
+  <code>nd</code>. The list of nodes comes from the OpenStreetMap API, so this is
+  for occasional ways, not bulk use. A node newer than <code>sequence</code>
+  (sent as <code>X-OSM-Sequence</code>) has no coordinates yet.</p>
+<pre>&lt;way id="…" …&gt;
+  &lt;nd ref="240109189" lat="52.5173885" lon="13.3951309"/&gt;
+  …
+&lt;/way&gt;</pre>
+
   <h3>GET /v1/status</h3>
   <p>The last applied sequence, its timestamp, and the lag in seconds.</p>
 
