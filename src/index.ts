@@ -157,6 +157,8 @@ app.get("/v1/diffs/:sequence{[0-9]+}", async (c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_controller, env) {
-    await env.UPDATER.getByName("singleton").tick();
+    // Run next to the bucket (ENAM): every diff makes many round trips to it, and
+    // the hint only applies when an object is first created, hence the name.
+    await env.UPDATER.getByName("updater-enam", { locationHint: "enam" }).tick();
   },
 } satisfies ExportedHandler<Env>;
